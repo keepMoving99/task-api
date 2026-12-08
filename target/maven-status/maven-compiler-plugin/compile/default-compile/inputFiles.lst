@@ -1,0 +1,14 @@
+F:\前后端一体化项目\后端\task-api\task-api\src\main\java\com\example\task_api\ApiExceptionHandler.java
+F:\前后端一体化项目\后端\task-api\task-api\src\main\java\com\example\task_api\auth\AppUser.java
+F:\前后端一体化项目\后端\task-api\task-api\src\main\java\com\example\task_api\auth\AuthController.java
+F:\前后端一体化项目\后端\task-api\task-api\src\main\java\com\example\task_api\auth\AuthRequest.java
+F:\前后端一体化项目\后端\task-api\task-api\src\main\java\com\example\task_api\auth\AuthResponse.java
+F:\前后端一体化项目\后端\task-api\task-api\src\main\java\com\example\task_api\auth\AuthService.java
+F:\前后端一体化项目\后端\task-api\task-api\src\main\java\com\example\task_api\auth\JwtService.java
+F:\前后端一体化项目\后端\task-api\task-api\src\main\java\com\example\task_api\config\SecurityConfig.java
+F:\前后端一体化项目\后端\task-api\task-api\src\main\java\com\example\task_api\PingController.java
+F:\前后端一体化项目\后端\task-api\task-api\src\main\java\com\example\task_api\Task.java
+F:\前后端一体化项目\后端\task-api\task-api\src\main\java\com\example\task_api\task\CreateTaskRequest.java
+F:\前后端一体化项目\后端\task-api\task-api\src\main\java\com\example\task_api\task\UpdateTaskCompletionRequest.java
+F:\前后端一体化项目\后端\task-api\task-api\src\main\java\com\example\task_api\TaskApiApplication.java
+F:\前后端一体化项目\后端\task-api\task-api\src\main\java\com\example\task_api\TaskController.java

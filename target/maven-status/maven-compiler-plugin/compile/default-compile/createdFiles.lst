@@ -1,0 +1,10 @@
+com\example\task_api\auth\AuthResponse.class
+com\example\task_api\config\SecurityConfig.class
+com\example\task_api\auth\AppUser.class
+com\example\task_api\auth\JwtService.class
+com\example\task_api\auth\AuthService.class
+com\example\task_api\auth\AuthController.class
+com\example\task_api\task\UpdateTaskCompletionRequest.class
+com\example\task_api\task\CreateTaskRequest.class
+com\example\task_api\auth\AuthRequest.class
+com\example\task_api\ApiExceptionHandler.class
