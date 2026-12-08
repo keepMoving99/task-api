@@ -40,24 +40,20 @@ public class TaskController {
                 (resultSet, rowNumber) -> new Task(
                         resultSet.getLong("id"),
                         resultSet.getString("title"),
-                        resultSet.getBoolean("completed")
-                ),
-                Long.parseLong(jwt.getClaimAsString("uid"))
-        );
+                        resultSet.getBoolean("completed")),
+                Long.parseLong(jwt.getClaimAsString("uid")));
     }
 
     @PostMapping
     public ResponseEntity<Task> createTask(
             @Valid @RequestBody CreateTaskRequest request,
-            @AuthenticationPrincipal Jwt jwt
-    ) {
+            @AuthenticationPrincipal Jwt jwt) {
         String title = request.title().trim();
         KeyHolder keyHolder = new GeneratedKeyHolder();
         jdbcTemplate.update(connection -> {
             PreparedStatement statement = connection.prepareStatement(
                     "INSERT INTO tasks (title, completed, user_id) VALUES (?, FALSE, ?)",
-                    Statement.RETURN_GENERATED_KEYS
-            );
+                    Statement.RETURN_GENERATED_KEYS);
             statement.setString(1, title);
             statement.setLong(2, Long.parseLong(jwt.getClaimAsString("uid")));
             return statement;
@@ -72,14 +68,12 @@ public class TaskController {
     public ResponseEntity<Void> updateCompletion(
             @PathVariable Long id,
             @Valid @RequestBody UpdateTaskCompletionRequest request,
-            @AuthenticationPrincipal Jwt jwt
-    ) {
+            @AuthenticationPrincipal Jwt jwt) {
         int changedRows = jdbcTemplate.update(
                 "UPDATE tasks SET completed = ? WHERE id = ? AND user_id = ?",
                 request.completed(),
                 id,
-                Long.parseLong(jwt.getClaimAsString("uid"))
-        );
+                Long.parseLong(jwt.getClaimAsString("uid")));
         return changedRows == 0 ? ResponseEntity.notFound().build() : ResponseEntity.noContent().build();
     }
 
@@ -88,8 +82,7 @@ public class TaskController {
         int deletedRows = jdbcTemplate.update(
                 "DELETE FROM tasks WHERE id = ? AND user_id = ?",
                 id,
-                Long.parseLong(jwt.getClaimAsString("uid"))
-        );
+                Long.parseLong(jwt.getClaimAsString("uid")));
         return deletedRows == 0 ? ResponseEntity.notFound().build() : ResponseEntity.noContent().build();
     }
 }
