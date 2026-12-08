@@ -1,0 +1,6 @@
+target/
+.idea/
+.vscode/
+.git/
+src/main/resources/application-local.properties
+src/main/resources/application-local.example.properties
