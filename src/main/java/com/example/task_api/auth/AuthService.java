@@ -1,7 +1,6 @@
 package com.example.task_api.auth;
 
 import java.sql.PreparedStatement;
-import java.sql.Statement;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
@@ -36,7 +35,7 @@ public class AuthService {
             jdbcTemplate.update(connection -> {
                 PreparedStatement statement = connection.prepareStatement(
                         "INSERT INTO app_users (username, password_hash) VALUES (?, ?)",
-                        Statement.RETURN_GENERATED_KEYS
+                        new String[] {"id"}
                 );
                 statement.setString(1, username);
                 statement.setString(2, passwordHash);

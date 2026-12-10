@@ -1,4 +1,18 @@
 package com.example.task_api;
 
-public record Task(Long id, String title, boolean completed) {
+import java.time.LocalDateTime;
+
+public record Task(
+        Long id,
+        String title,
+        String description,
+        boolean completed,
+        String priority,
+        LocalDateTime startAt,
+        LocalDateTime dueAt,
+        LocalDateTime reminderAt,
+        LocalDateTime completedAt,
+        LocalDateTime createdAt,
+        LocalDateTime updatedAt
+) {
 }
