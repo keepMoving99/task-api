@@ -3,29 +3,36 @@ package com.example.task_api;
 import com.example.task_api.task.CreateTaskRequest;
 import com.example.task_api.task.UpdateTaskCompletionRequest;
 import jakarta.validation.Valid;
-import java.time.LocalDateTime;
 import java.net.URI;
 import java.sql.PreparedStatement;
+import java.time.DayOfWeek;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.time.YearMonth;
+import java.time.ZoneId;
 import java.util.List;
+import java.util.Locale;
 import java.util.Objects;
 import java.util.Set;
-import java.util.Locale;
-import org.springframework.http.ResponseEntity;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.RowMapper;
 import org.springframework.jdbc.support.GeneratedKeyHolder;
 import org.springframework.jdbc.support.KeyHolder;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
-import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.server.ResponseStatusException;
 
 @RestController
@@ -33,121 +40,198 @@ import org.springframework.web.server.ResponseStatusException;
 public class TaskController {
 
     private static final String TASK_COLUMNS = "id, title, description, completed, priority, "
-            + "start_at, due_at, reminder_at, completed_at, created_at, updated_at";
+            + "start_at, due_at, reminder_at, planned_date, estimated_minutes, focus_rank, "
+            + "recurrence_rule, recurrence_anchor_date, series_id, skipped, "
+            + "completed_at, created_at, updated_at";
     private static final Set<String> PRIORITIES = Set.of("LOW", "MEDIUM", "HIGH");
-    private static final org.springframework.jdbc.core.RowMapper<Task> TASK_MAPPER = (resultSet, rowNumber) ->
-            new Task(
-                    resultSet.getLong("id"),
-                    resultSet.getString("title"),
-                    resultSet.getString("description"),
-                    resultSet.getBoolean("completed"),
-                    resultSet.getString("priority"),
-                    resultSet.getObject("start_at", LocalDateTime.class),
-                    resultSet.getObject("due_at", LocalDateTime.class),
-                    resultSet.getObject("reminder_at", LocalDateTime.class),
-                    resultSet.getObject("completed_at", LocalDateTime.class),
-                    resultSet.getObject("created_at", LocalDateTime.class),
-                    resultSet.getObject("updated_at", LocalDateTime.class));
+    private static final Set<String> RECURRENCE_RULES = Set.of(
+            "DAILY", "WEEKDAYS", "WEEKLY", "BIWEEKLY", "MONTHLY", "YEARLY");
+    private static final RowMapper<Task> TASK_MAPPER = (resultSet, rowNumber) -> new Task(
+            resultSet.getLong("id"),
+            resultSet.getString("title"),
+            resultSet.getString("description"),
+            resultSet.getBoolean("completed"),
+            resultSet.getString("priority"),
+            resultSet.getObject("start_at", LocalDateTime.class),
+            resultSet.getObject("due_at", LocalDateTime.class),
+            resultSet.getObject("reminder_at", LocalDateTime.class),
+            resultSet.getObject("planned_date", LocalDate.class),
+            resultSet.getInt("estimated_minutes"),
+            resultSet.getObject("focus_rank", Integer.class),
+            resultSet.getString("recurrence_rule"),
+            resultSet.getObject("recurrence_anchor_date", LocalDate.class),
+            (Long) resultSet.getObject("series_id"),
+            resultSet.getBoolean("skipped"),
+            resultSet.getObject("completed_at", LocalDateTime.class),
+            resultSet.getObject("created_at", LocalDateTime.class),
+            resultSet.getObject("updated_at", LocalDateTime.class));
 
     private final JdbcTemplate jdbcTemplate;
+    private final ZoneId appZone;
+    private final boolean webPushConfigured;
 
-    public TaskController(JdbcTemplate jdbcTemplate) {
+    public TaskController(JdbcTemplate jdbcTemplate,
+                          @Value("${app.time-zone:Asia/Shanghai}") String timeZone,
+                          @Value("${app.push.vapid-public-key:}") String vapidPublicKey) {
         this.jdbcTemplate = jdbcTemplate;
+        this.appZone = ZoneId.of(timeZone);
+        this.webPushConfigured = !vapidPublicKey.isBlank();
     }
 
     @GetMapping
     public List<Task> listTasks(@AuthenticationPrincipal Jwt jwt) {
         return jdbcTemplate.query(
                 "SELECT " + TASK_COLUMNS + " FROM tasks WHERE user_id = ? "
-                        + "ORDER BY completed ASC, due_at IS NULL ASC, due_at ASC, id DESC",
+                        + "ORDER BY completed ASC, planned_date IS NULL ASC, planned_date ASC, "
+                        + "due_at IS NULL ASC, due_at ASC, id DESC",
                 TASK_MAPPER,
-                Long.parseLong(jwt.getClaimAsString("uid")));
+                userId(jwt));
     }
 
     @GetMapping("/reminders/due")
     public List<Task> dueReminders(@AuthenticationPrincipal Jwt jwt) {
+        String pushFilter = webPushConfigured
+                ? "AND NOT EXISTS (SELECT 1 FROM push_subscriptions p WHERE p.user_id = t.user_id) "
+                : "";
         return jdbcTemplate.query(
-                "SELECT " + TASK_COLUMNS + " FROM tasks WHERE user_id = ? AND completed = FALSE "
-                        + "AND reminder_at IS NOT NULL AND reminder_at <= CURRENT_TIMESTAMP "
-                        + "AND reminder_sent_at IS NULL ORDER BY reminder_at ASC",
+                "SELECT " + TASK_COLUMNS + " FROM tasks t WHERE t.user_id = ? AND t.completed = FALSE "
+                        + "AND t.skipped = FALSE AND t.reminder_at IS NOT NULL "
+                        + "AND t.reminder_at <= CURRENT_TIMESTAMP AND t.reminder_sent_at IS NULL "
+                        + pushFilter
+                        + "ORDER BY t.reminder_at ASC",
                 TASK_MAPPER,
-                Long.parseLong(jwt.getClaimAsString("uid")));
+                userId(jwt));
     }
 
     @PostMapping
+    @Transactional
     public ResponseEntity<Task> createTask(
             @Valid @RequestBody CreateTaskRequest request,
             @AuthenticationPrincipal Jwt jwt) {
-        validateSchedule(request);
-        long userId = Long.parseLong(jwt.getClaimAsString("uid"));
-        String title = request.title().trim();
+        validateRequest(request);
+        long userId = userId(jwt);
+        LocalDate anchorDate = request.recurrenceRule() == null ? null : scheduledDate(request);
+        releaseFocusRank(userId, request.plannedDate(), request.focusRank(), null);
+
         KeyHolder keyHolder = new GeneratedKeyHolder();
         jdbcTemplate.update(connection -> {
             PreparedStatement statement = connection.prepareStatement(
-                    "INSERT INTO tasks (title, description, priority, completed, start_at, due_at, reminder_at, user_id) "
-                            + "VALUES (?, ?, ?, FALSE, ?, ?, ?, ?)",
+                    "INSERT INTO tasks (title, description, priority, completed, start_at, due_at, reminder_at, "
+                            + "planned_date, estimated_minutes, focus_rank, recurrence_rule, recurrence_anchor_date, user_id) "
+                            + "VALUES (?, ?, ?, FALSE, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     new String[] {"id"});
-            statement.setString(1, title);
+            statement.setString(1, request.title().trim());
             statement.setString(2, request.description() == null ? "" : request.description().trim());
             statement.setString(3, normalizePriority(request.priority()));
             statement.setObject(4, request.startAt());
             statement.setObject(5, request.dueAt());
             statement.setObject(6, request.reminderAt());
-            statement.setLong(7, userId);
+            statement.setObject(7, request.plannedDate());
+            statement.setInt(8, estimatedMinutes(request));
+            statement.setObject(9, request.focusRank());
+            statement.setObject(10, request.recurrenceRule());
+            statement.setObject(11, anchorDate);
+            statement.setLong(12, userId);
             return statement;
         }, keyHolder);
 
         long taskId = Objects.requireNonNull(keyHolder.getKey(), "数据库没有返回新任务编号").longValue();
+        if (request.recurrenceRule() != null) {
+            jdbcTemplate.update("UPDATE tasks SET series_id = ? WHERE id = ? AND user_id = ?", taskId, taskId, userId);
+        }
         Task task = findTask(taskId, userId);
         return ResponseEntity.created(URI.create("/api/tasks/" + taskId)).body(task);
     }
 
     @PutMapping("/{id}")
+    @Transactional
     public ResponseEntity<Task> updateTask(
             @PathVariable Long id,
             @Valid @RequestBody CreateTaskRequest request,
             @AuthenticationPrincipal Jwt jwt) {
-        validateSchedule(request);
-        long userId = Long.parseLong(jwt.getClaimAsString("uid"));
+        validateRequest(request);
+        long userId = userId(jwt);
         Task existing = findTask(id, userId);
-        if (existing == null) {
-            return ResponseEntity.notFound().build();
+        if (existing == null) return ResponseEntity.notFound().build();
+
+        releaseFocusRank(userId, request.plannedDate(), request.focusRank(), id);
+        String recurrenceRule = request.recurrenceRule();
+        Long seriesId = null;
+        LocalDate anchorDate = null;
+        if (recurrenceRule != null) {
+            seriesId = existing.seriesId() == null ? id : existing.seriesId();
+            anchorDate = existing.recurrenceRule() != null && existing.recurrenceAnchorDate() != null
+                    ? existing.recurrenceAnchorDate()
+                    : scheduledDate(request);
         }
 
         jdbcTemplate.update(
-                "UPDATE tasks SET title = ?, description = ?, priority = ?, start_at = ?, due_at = ?, "
-                        + "reminder_at = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND user_id = ?",
+                "UPDATE tasks SET title = ?, description = ?, priority = ?, start_at = ?, due_at = ?, reminder_at = ?, "
+                        + "planned_date = ?, estimated_minutes = ?, focus_rank = ?, recurrence_rule = ?, "
+                        + "recurrence_anchor_date = ?, series_id = ?, updated_at = CURRENT_TIMESTAMP "
+                        + "WHERE id = ? AND user_id = ?",
                 request.title().trim(),
                 request.description() == null ? "" : request.description().trim(),
                 normalizePriority(request.priority()),
                 request.startAt(),
                 request.dueAt(),
                 request.reminderAt(),
+                request.plannedDate(),
+                estimatedMinutes(request),
+                request.focusRank(),
+                recurrenceRule,
+                anchorDate,
+                seriesId,
                 id,
                 userId);
-        if (!Objects.equals(existing.reminderAt(), request.reminderAt())) {
+        if (!Objects.equals(existing.reminderAt(), request.reminderAt())
+                || !Objects.equals(existing.dueAt(), request.dueAt())) {
             jdbcTemplate.update("UPDATE tasks SET reminder_sent_at = NULL WHERE id = ? AND user_id = ?", id, userId);
         }
         return ResponseEntity.ok(findTask(id, userId));
     }
 
     @PatchMapping("/{id}/completion")
+    @Transactional
     public ResponseEntity<Task> updateCompletion(
             @PathVariable Long id,
             @Valid @RequestBody UpdateTaskCompletionRequest request,
             @AuthenticationPrincipal Jwt jwt) {
-        long userId = Long.parseLong(jwt.getClaimAsString("uid"));
-        int changedRows = jdbcTemplate.update(
-                "UPDATE tasks SET completed = ?, completed_at = CASE WHEN ? = TRUE "
-                        + "THEN CURRENT_TIMESTAMP ELSE NULL END, updated_at = CURRENT_TIMESTAMP "
-                        + "WHERE id = ? AND user_id = ?",
-                request.completed(),
-                request.completed(),
-                id,
-                userId);
-        return changedRows == 0
-                ? ResponseEntity.notFound().build()
-                : ResponseEntity.ok(findTask(id, userId));
+        long userId = userId(jwt);
+        Task task = findTaskForUpdate(id, userId);
+        if (task == null) return ResponseEntity.notFound().build();
+
+        if (request.completed()) {
+            if (!task.completed() || task.skipped()) {
+                jdbcTemplate.update(
+                        "UPDATE tasks SET completed = TRUE, skipped = FALSE, completed_at = CURRENT_TIMESTAMP, "
+                                + "updated_at = CURRENT_TIMESTAMP WHERE id = ? AND user_id = ?",
+                        id, userId);
+            }
+            createNextOccurrence(task, userId);
+        } else {
+            jdbcTemplate.update(
+                    "UPDATE tasks SET completed = FALSE, skipped = FALSE, completed_at = NULL, "
+                            + "updated_at = CURRENT_TIMESTAMP WHERE id = ? AND user_id = ?",
+                    id, userId);
+        }
+        return ResponseEntity.ok(findTask(id, userId));
+    }
+
+    @PostMapping("/{id}/skip")
+    @Transactional
+    public ResponseEntity<Task> skipOccurrence(@PathVariable Long id, @AuthenticationPrincipal Jwt jwt) {
+        long userId = userId(jwt);
+        Task task = findTaskForUpdate(id, userId);
+        if (task == null) return ResponseEntity.notFound().build();
+        if (!task.completed() && task.recurrenceRule() != null) {
+            jdbcTemplate.update(
+                    "UPDATE tasks SET completed = TRUE, skipped = TRUE, completed_at = NULL, "
+                            + "updated_at = CURRENT_TIMESTAMP WHERE id = ? AND user_id = ?",
+                    id, userId);
+            createNextOccurrence(task, userId);
+        }
+        return ResponseEntity.ok(findTask(id, userId));
     }
 
     @PostMapping("/{id}/reminder-delivered")
@@ -156,11 +240,11 @@ public class TaskController {
             @AuthenticationPrincipal Jwt jwt) {
         int updatedRows = jdbcTemplate.update(
                 "UPDATE tasks SET reminder_sent_at = CURRENT_TIMESTAMP "
-                        + "WHERE id = ? AND user_id = ? AND completed = FALSE "
+                        + "WHERE id = ? AND user_id = ? AND completed = FALSE AND skipped = FALSE "
                         + "AND reminder_at IS NOT NULL AND reminder_at <= CURRENT_TIMESTAMP "
                         + "AND reminder_sent_at IS NULL",
                 id,
-                Long.parseLong(jwt.getClaimAsString("uid")));
+                userId(jwt));
         return updatedRows == 0 ? ResponseEntity.notFound().build() : ResponseEntity.noContent().build();
     }
 
@@ -169,8 +253,141 @@ public class TaskController {
         int deletedRows = jdbcTemplate.update(
                 "DELETE FROM tasks WHERE id = ? AND user_id = ?",
                 id,
-                Long.parseLong(jwt.getClaimAsString("uid")));
+                userId(jwt));
         return deletedRows == 0 ? ResponseEntity.notFound().build() : ResponseEntity.noContent().build();
+    }
+
+    private void createNextOccurrence(Task task, long userId) {
+        if (task.recurrenceRule() == null || task.seriesId() == null) return;
+        LocalDate currentDate = scheduledDate(task);
+        LocalDate anchorDate = task.recurrenceAnchorDate() == null ? currentDate : task.recurrenceAnchorDate();
+        if (currentDate == null) return;
+        LocalDate nextDate = nextOccurrenceDate(currentDate, task.recurrenceRule(), anchorDate);
+
+        List<Task> occurrences = jdbcTemplate.query(
+                "SELECT " + TASK_COLUMNS + " FROM tasks WHERE user_id = ? AND series_id = ?",
+                TASK_MAPPER,
+                userId,
+                task.seriesId());
+        boolean alreadyExists = occurrences.stream().anyMatch(item -> !item.id().equals(task.id())
+                && scheduledDate(item) != null && scheduledDate(item).isAfter(currentDate));
+        if (alreadyExists) return;
+
+        LocalDateTime startAt = shiftToDate(task.startAt(), currentDate, nextDate);
+        LocalDateTime dueAt = shiftToDate(task.dueAt(), currentDate, nextDate);
+        LocalDateTime reminderAt = task.reminderAt() == null || task.dueAt() == null || dueAt == null
+                ? null
+                : dueAt.minusSeconds(java.time.Duration.between(task.reminderAt(), task.dueAt()).getSeconds());
+        jdbcTemplate.update(
+                "INSERT INTO tasks (title, description, priority, completed, start_at, due_at, reminder_at, "
+                        + "planned_date, estimated_minutes, recurrence_rule, recurrence_anchor_date, series_id, user_id) "
+                        + "VALUES (?, ?, ?, FALSE, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                task.title(), task.description(), task.priority(), startAt, dueAt, reminderAt,
+                task.plannedDate() == null ? null : nextDate, task.estimatedMinutes(), task.recurrenceRule(),
+                anchorDate, task.seriesId(), userId);
+    }
+
+    private LocalDate nextOccurrenceDate(LocalDate current, String rule, LocalDate anchor) {
+        LocalDate next = advance(current, rule, anchor);
+        LocalDate today = LocalDate.now(appZone);
+        for (int attempt = 0; !next.isAfter(today) && attempt < 1000; attempt++) {
+            next = advance(next, rule, anchor);
+        }
+        return next;
+    }
+
+    private LocalDate advance(LocalDate current, String rule, LocalDate anchor) {
+        return switch (rule) {
+            case "DAILY" -> current.plusDays(1);
+            case "WEEKDAYS" -> {
+                LocalDate candidate = current.plusDays(1);
+                while (candidate.getDayOfWeek() == DayOfWeek.SATURDAY || candidate.getDayOfWeek() == DayOfWeek.SUNDAY) {
+                    candidate = candidate.plusDays(1);
+                }
+                yield candidate;
+            }
+            case "WEEKLY" -> current.plusWeeks(1);
+            case "BIWEEKLY" -> current.plusWeeks(2);
+            case "MONTHLY" -> {
+                YearMonth month = YearMonth.from(current).plusMonths(1);
+                yield month.atDay(Math.min(anchor.getDayOfMonth(), month.lengthOfMonth()));
+            }
+            case "YEARLY" -> {
+                int year = current.getYear() + 1;
+                YearMonth month = YearMonth.of(year, anchor.getMonth());
+                yield month.atDay(Math.min(anchor.getDayOfMonth(), month.lengthOfMonth()));
+            }
+            default -> throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "重复规则不正确");
+        };
+    }
+
+    private LocalDateTime shiftToDate(LocalDateTime value, LocalDate fromDate, LocalDate toDate) {
+        return value == null ? null : value.plusDays(java.time.temporal.ChronoUnit.DAYS.between(fromDate, toDate));
+    }
+
+    private void validateRequest(CreateTaskRequest request) {
+        if (request.startAt() != null && request.dueAt() != null && request.startAt().isAfter(request.dueAt())) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "开始时间不能晚于截止时间");
+        }
+        if (request.reminderAt() != null && request.dueAt() == null) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "设置提醒前请先设置截止时间");
+        }
+        if (request.reminderAt() != null && request.reminderAt().isAfter(request.dueAt())) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "提醒时间不能晚于截止时间");
+        }
+        if (request.focusRank() != null && request.plannedDate() == null) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "设置今日重点前请先设置计划日期");
+        }
+        if (request.recurrenceRule() != null && !RECURRENCE_RULES.contains(request.recurrenceRule())) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "重复规则不正确");
+        }
+        if (request.recurrenceRule() != null && scheduledDate(request) == null) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "重复任务需要设置计划日期或时间");
+        }
+    }
+
+    private LocalDate scheduledDate(CreateTaskRequest request) {
+        if (request.plannedDate() != null) return request.plannedDate();
+        if (request.dueAt() != null) return request.dueAt().toLocalDate();
+        return request.startAt() == null ? null : request.startAt().toLocalDate();
+    }
+
+    private LocalDate scheduledDate(Task task) {
+        if (task.plannedDate() != null) return task.plannedDate();
+        if (task.dueAt() != null) return task.dueAt().toLocalDate();
+        return task.startAt() == null ? null : task.startAt().toLocalDate();
+    }
+
+    private void releaseFocusRank(long userId, LocalDate plannedDate, Integer focusRank, Long exceptTaskId) {
+        if (focusRank == null || plannedDate == null) return;
+        if (exceptTaskId == null) {
+            jdbcTemplate.update(
+                    "UPDATE tasks SET focus_rank = NULL WHERE user_id = ? AND planned_date = ? AND focus_rank = ?",
+                    userId, plannedDate, focusRank);
+        } else {
+            jdbcTemplate.update(
+                    "UPDATE tasks SET focus_rank = NULL WHERE user_id = ? AND planned_date = ? "
+                            + "AND focus_rank = ? AND id <> ?",
+                    userId, plannedDate, focusRank, exceptTaskId);
+        }
+    }
+
+    private int estimatedMinutes(CreateTaskRequest request) {
+        return request.estimatedMinutes() == null ? 30 : request.estimatedMinutes();
+    }
+
+    private String normalizePriority(String priority) {
+        String normalized = priority == null || priority.isBlank()
+                ? "MEDIUM"
+                : priority.trim().toUpperCase(Locale.ROOT);
+        if (!PRIORITIES.contains(normalized)) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "优先级不正确");
+        }
+        return normalized;
+    }
+
+    private long userId(Jwt jwt) {
+        return JwtUserId.from(jwt);
     }
 
     private Task findTask(long taskId, long userId) {
@@ -182,25 +399,12 @@ public class TaskController {
         return tasks.isEmpty() ? null : tasks.get(0);
     }
 
-    private void validateSchedule(CreateTaskRequest request) {
-        if (request.startAt() != null && request.dueAt() != null && request.startAt().isAfter(request.dueAt())) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "开始时间不能晚于截止时间");
-        }
-        if (request.reminderAt() != null && request.dueAt() == null) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "设置提醒前请先设置截止时间");
-        }
-        if (request.reminderAt() != null && request.reminderAt().isAfter(request.dueAt())) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "提醒时间不能晚于截止时间");
-        }
-    }
-
-    private String normalizePriority(String priority) {
-        String normalized = priority == null || priority.isBlank()
-                ? "MEDIUM"
-                : priority.trim().toUpperCase(Locale.ROOT);
-        if (!PRIORITIES.contains(normalized)) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "优先级不正确");
-        }
-        return normalized;
+    private Task findTaskForUpdate(long taskId, long userId) {
+        List<Task> tasks = jdbcTemplate.query(
+                "SELECT " + TASK_COLUMNS + " FROM tasks WHERE id = ? AND user_id = ? FOR UPDATE",
+                TASK_MAPPER,
+                taskId,
+                userId);
+        return tasks.isEmpty() ? null : tasks.get(0);
     }
 }
