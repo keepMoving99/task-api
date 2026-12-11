@@ -1,10 +1,12 @@
 package com.example.task_api.push;
 
 import java.time.LocalDateTime;
+import java.time.ZoneId;
 import java.util.List;
 import java.util.Map;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
@@ -12,30 +14,49 @@ import tools.jackson.core.JacksonException;
 import tools.jackson.databind.json.JsonMapper;
 
 @Component
+@SuppressWarnings("SqlNoDataSourceInspection")
 public class PushReminderScheduler {
 
     private static final Logger logger = LoggerFactory.getLogger(PushReminderScheduler.class);
     private final JdbcTemplate jdbcTemplate;
     private final WebPushService webPushService;
     private final JsonMapper jsonMapper;
+    private final ZoneId appZone;
 
-    public PushReminderScheduler(JdbcTemplate jdbcTemplate, WebPushService webPushService, JsonMapper jsonMapper) {
+    public PushReminderScheduler(JdbcTemplate jdbcTemplate, WebPushService webPushService, JsonMapper jsonMapper,
+                                 @Value("${app.time-zone:Asia/Shanghai}") String timeZone) {
         this.jdbcTemplate = jdbcTemplate;
         this.webPushService = webPushService;
         this.jsonMapper = jsonMapper;
+        this.appZone = ZoneId.of(timeZone);
+    }
+
+    @Scheduled(fixedDelayString = "${app.push.reminder-check-ms:30000}")
+    public void startDueTasks() {
+        LocalDateTime now = LocalDateTime.now(appZone);
+        int startedCount = jdbcTemplate.update(
+                "UPDATE tasks SET started_at = ?, updated_at = CURRENT_TIMESTAMP "
+                        + "WHERE completed = FALSE AND skipped = FALSE AND started_at IS NULL "
+                        + "AND start_at IS NOT NULL AND start_at <= ?",
+                now, now);
+        if (startedCount > 0) {
+            logger.info("Marked {} scheduled tasks as started", startedCount);
+        }
     }
 
     @Scheduled(fixedDelayString = "${app.push.reminder-check-ms:30000}")
     public void deliverDueReminders() {
         if (!webPushService.isEnabled()) return;
+        LocalDateTime now = LocalDateTime.now(appZone);
         List<DueTask> dueTasks = jdbcTemplate.query(
-                "SELECT t.id, t.user_id, t.title, t.due_at FROM tasks t "
+                "SELECT t.id, t.user_id, t.title, t.due_at, t.start_at FROM tasks t "
                         + "WHERE t.completed = FALSE AND t.skipped = FALSE AND t.reminder_at IS NOT NULL "
-                        + "AND t.reminder_at <= CURRENT_TIMESTAMP AND t.reminder_sent_at IS NULL "
+                        + "AND t.reminder_at <= ? AND t.reminder_sent_at IS NULL "
                         + "AND EXISTS (SELECT 1 FROM push_subscriptions p WHERE p.user_id = t.user_id) "
                         + "ORDER BY t.reminder_at ASC LIMIT 100",
                 (rs, row) -> new DueTask(rs.getLong("id"), rs.getLong("user_id"), rs.getString("title"),
-                        rs.getObject("due_at", LocalDateTime.class)));
+                        rs.getObject("due_at", LocalDateTime.class), rs.getObject("start_at", LocalDateTime.class)),
+                now);
 
         for (DueTask task : dueTasks) deliver(task);
     }
@@ -71,7 +92,9 @@ public class PushReminderScheduler {
 
     private String notificationPayload(DueTask task) {
         try {
-            String body = task.dueAt() == null ? task.title() : task.title() + " · 截止 " + task.dueAt();
+            LocalDateTime scheduledAt = task.dueAt() == null ? task.startAt() : task.dueAt();
+            String timing = task.dueAt() == null ? "开始 " : "截止 ";
+            String body = scheduledAt == null ? task.title() : task.title() + " · " + timing + scheduledAt;
             return jsonMapper.writeValueAsString(Map.of(
                     "title", "任务提醒", "body", body, "url", "/", "tag", "task-reminder-" + task.id()));
         } catch (JacksonException exception) {
@@ -79,6 +102,6 @@ public class PushReminderScheduler {
         }
     }
 
-    private record DueTask(long id, long userId, String title, LocalDateTime dueAt) { }
+    private record DueTask(long id, long userId, String title, LocalDateTime dueAt, LocalDateTime startAt) { }
     private record PushSubscription(long id, String endpoint, String p256dh, String authSecret) { }
 }

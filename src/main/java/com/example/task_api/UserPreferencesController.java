@@ -16,6 +16,7 @@ import org.springframework.web.bind.annotation.RestController;
 
 @RestController
 @RequestMapping("/api/preferences")
+@SuppressWarnings("SqlNoDataSourceInspection")
 public class UserPreferencesController {
 
     private final JdbcTemplate jdbcTemplate;

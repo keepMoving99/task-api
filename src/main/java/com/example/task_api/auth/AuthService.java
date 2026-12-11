@@ -14,6 +14,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.web.server.ResponseStatusException;
 
 @Service
+@SuppressWarnings("SqlNoDataSourceInspection")
 public class AuthService {
 
     private final JdbcTemplate jdbcTemplate;

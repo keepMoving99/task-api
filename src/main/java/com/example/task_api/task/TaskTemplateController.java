@@ -3,11 +3,13 @@ package com.example.task_api.task;
 import com.example.task_api.JwtUserId;
 import jakarta.validation.Valid;
 import java.net.URI;
+import java.sql.Types;
 import java.util.List;
 import java.util.Locale;
-import java.util.Objects;
 import org.springframework.http.ResponseEntity;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
+import org.springframework.jdbc.core.simple.SimpleJdbcInsert;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.web.bind.annotation.DeleteMapping;
@@ -20,12 +22,20 @@ import org.springframework.web.bind.annotation.RestController;
 
 @RestController
 @RequestMapping("/api/templates")
+@SuppressWarnings("SqlNoDataSourceInspection")
 public class TaskTemplateController {
 
     private final JdbcTemplate jdbcTemplate;
+    private final SimpleJdbcInsert insertTemplate;
 
     public TaskTemplateController(JdbcTemplate jdbcTemplate) {
         this.jdbcTemplate = jdbcTemplate;
+        this.insertTemplate = new SimpleJdbcInsert(jdbcTemplate)
+                .withTableName("task_templates")
+                .usingColumns("user_id", "name", "title", "description", "priority", "estimated_minutes",
+                        "recurrence_rule")
+                .usingGeneratedKeyColumns("id")
+                .withoutTableColumnMetaDataAccess();
     }
 
     @GetMapping
@@ -44,23 +54,15 @@ public class TaskTemplateController {
             @Valid @RequestBody CreateTaskTemplateRequest request,
             @AuthenticationPrincipal Jwt jwt) {
         long userId = userId(jwt);
-        var keyHolder = new org.springframework.jdbc.support.GeneratedKeyHolder();
-        // SQL is constant; request values are bound through PreparedStatement parameters below.
-        //noinspection SqlSourceToSinkFlow
-        jdbcTemplate.update(connection -> {
-            var statement = connection.prepareStatement(
-                    "INSERT INTO task_templates (user_id, name, title, description, priority, estimated_minutes, recurrence_rule) "
-                            + "VALUES (?, ?, ?, ?, ?, ?, ?)", new String[] {"id"});
-            statement.setLong(1, userId);
-            statement.setString(2, request.name().trim());
-            statement.setString(3, request.title().trim());
-            statement.setString(4, request.description() == null ? "" : request.description().trim());
-            statement.setString(5, request.priority() == null ? "MEDIUM" : request.priority().toUpperCase(Locale.ROOT));
-            statement.setInt(6, request.estimatedMinutes() == null ? 30 : request.estimatedMinutes());
-            statement.setString(7, request.recurrenceRule());
-            return statement;
-        }, keyHolder);
-        long id = Objects.requireNonNull(keyHolder.getKey(), "数据库没有返回新模板编号").longValue();
+        MapSqlParameterSource parameters = new MapSqlParameterSource()
+                .addValue("user_id", userId)
+                .addValue("name", request.name().trim())
+                .addValue("title", request.title().trim())
+                .addValue("description", request.description() == null ? "" : request.description().trim())
+                .addValue("priority", request.priority() == null ? "MEDIUM" : request.priority().toUpperCase(Locale.ROOT))
+                .addValue("estimated_minutes", request.estimatedMinutes() == null ? 30 : request.estimatedMinutes())
+                .addValue("recurrence_rule", request.recurrenceRule(), Types.VARCHAR);
+        long id = insertTemplate.executeAndReturnKey(parameters).longValue();
         TaskTemplate template = jdbcTemplate.queryForObject(
                 "SELECT id, name, title, description, priority, estimated_minutes, recurrence_rule "
                         + "FROM task_templates WHERE id = ? AND user_id = ?",

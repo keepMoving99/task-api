@@ -24,6 +24,7 @@ import org.springframework.web.server.ResponseStatusException;
 
 @RestController
 @RequestMapping("/api/push")
+@SuppressWarnings("SqlNoDataSourceInspection")
 public class PushController {
 
     private final JdbcTemplate jdbcTemplate;

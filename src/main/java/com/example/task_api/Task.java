@@ -10,6 +10,7 @@ public record Task(
         boolean completed,
         String priority,
         LocalDateTime startAt,
+        LocalDateTime startedAt,
         LocalDateTime dueAt,
         LocalDateTime reminderAt,
         LocalDate plannedDate,
