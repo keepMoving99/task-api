@@ -93,3 +93,10 @@ CREATE TABLE IF NOT EXISTS push_subscriptions (
     created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
     CONSTRAINT fk_push_subscriptions_user FOREIGN KEY (user_id) REFERENCES app_users (id) ON DELETE CASCADE
 );
+
+CREATE TABLE IF NOT EXISTS app_push_config (
+    id INT PRIMARY KEY,
+    vapid_public_key VARCHAR(128) NOT NULL,
+    vapid_private_key VARCHAR(128) NOT NULL,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);

@@ -16,7 +16,6 @@ import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeoutException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -39,18 +38,15 @@ public class PushController {
     private static final Logger logger = LoggerFactory.getLogger(PushController.class);
     private final JdbcTemplate jdbcTemplate;
     private final WebPushService webPushService;
-    private final String vapidPublicKey;
 
-    public PushController(JdbcTemplate jdbcTemplate, WebPushService webPushService,
-                          @Value("${app.push.vapid-public-key:}") String vapidPublicKey) {
+    public PushController(JdbcTemplate jdbcTemplate, WebPushService webPushService) {
         this.jdbcTemplate = jdbcTemplate;
         this.webPushService = webPushService;
-        this.vapidPublicKey = vapidPublicKey;
     }
 
     @GetMapping("/vapid-public-key")
     public Map<String, Object> vapidPublicKey() {
-        return Map.of("enabled", webPushService.isEnabled(), "publicKey", vapidPublicKey,
+        return Map.of("enabled", webPushService.isEnabled(), "publicKey", webPushService.publicKey(),
                 "requestTimeoutMs", webPushService.requestTimeoutMs());
     }
 

@@ -25,15 +25,21 @@ import org.bouncycastle.jce.provider.BouncyCastleProvider;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.context.event.ApplicationReadyEvent;
+import org.springframework.context.event.EventListener;
 import org.springframework.stereotype.Service;
 
 @Service
 public class WebPushService {
 
     private static final Logger logger = LoggerFactory.getLogger(WebPushService.class);
-    private final PushService pushService;
+    private final String subject;
+    private final String proxyUrl;
+    private final VapidKeyStore vapidKeyStore;
     private final int requestTimeoutMs;
-    private final CloseableHttpClient client;
+    private volatile PushService pushService;
+    private volatile CloseableHttpClient client;
+    private volatile String publicKey = "";
     private final ThreadPoolExecutor senders = new ThreadPoolExecutor(
             0, 6, 30, TimeUnit.SECONDS, new SynchronousQueue<>(), runnable -> {
                 Thread thread = new Thread(runnable, "web-push-sender");
@@ -46,39 +52,57 @@ public class WebPushService {
             @Value("${app.push.vapid-private-key:}") String privateKey,
             @Value("${app.push.vapid-subject:mailto:admin@keepmoving88.asia}") String subject,
             @Value("${app.push.request-timeout-ms:10000}") int requestTimeoutMs,
-            @Value("${app.push.proxy-url:}") String proxyUrl) {
+            @Value("${app.push.proxy-url:}") String proxyUrl,
+            VapidKeyStore vapidKeyStore) {
         if (requestTimeoutMs <= 0) throw new IllegalArgumentException("PUSH_REQUEST_TIMEOUT_MS must be positive");
         this.requestTimeoutMs = requestTimeoutMs;
         if (publicKey.isBlank() != privateKey.isBlank()) {
             throw new IllegalStateException("VAPID public and private keys must both be configured");
         }
-        if (publicKey.isBlank()) {
-            this.pushService = null;
-            this.client = null;
-        } else {
-            if (Security.getProvider(BouncyCastleProvider.PROVIDER_NAME) == null) {
-                Security.addProvider(new BouncyCastleProvider());
-            }
-            try {
-                this.pushService = new PushService(publicKey, privateKey, subject);
-            } catch (Exception exception) {
-                throw new IllegalStateException("VAPID keys are invalid", exception);
-            }
+        this.subject = subject;
+        this.proxyUrl = proxyUrl;
+        this.vapidKeyStore = vapidKeyStore;
+        if (!publicKey.isBlank()) activate(publicKey, privateKey);
+    }
+
+    @EventListener(ApplicationReadyEvent.class)
+    public void initializeGeneratedKeys() {
+        if (isEnabled()) return;
+        try {
+            VapidKeyStore.VapidKeys keys = vapidKeyStore.loadOrCreate();
+            activate(keys.publicKey(), keys.privateKey());
+        } catch (Exception exception) {
+            logger.error("Web Push could not be initialized from the persistent key store", exception);
+        }
+    }
+
+    private synchronized void activate(String publicKey, String privateKey) {
+        if (pushService != null) return;
+        if (Security.getProvider(BouncyCastleProvider.PROVIDER_NAME) == null) {
+            Security.addProvider(new BouncyCastleProvider());
+        }
+        try {
+            PushService configuredPushService = new PushService(publicKey, privateKey, subject);
             HttpHost proxy = parseProxy(proxyUrl);
             RequestConfig config = RequestConfig.custom()
                     .setConnectTimeout(requestTimeoutMs)
                     .setConnectionRequestTimeout(requestTimeoutMs)
                     .setSocketTimeout(requestTimeoutMs)
                     .build();
-            this.client = HttpClients.custom().useSystemProperties()
+            CloseableHttpClient configuredClient = HttpClients.custom().useSystemProperties()
                     .setProxy(proxy)
                     .setDefaultRequestConfig(config)
                     .disableAutomaticRetries()
                     .disableRedirectHandling()
                     .disableCookieManagement()
                     .build();
+            this.publicKey = publicKey;
+            this.client = configuredClient;
+            this.pushService = configuredPushService;
             logger.info("Web Push enabled, transport={}, timeout={}ms",
                     proxy == null ? "JVM default" : "HTTP proxy", requestTimeoutMs);
+        } catch (Exception exception) {
+            throw new IllegalStateException("VAPID keys are invalid or push transport is unavailable", exception);
         }
     }
 
@@ -97,11 +121,16 @@ public class WebPushService {
     @PreDestroy
     void close() throws IOException {
         senders.shutdownNow();
-        if (client != null) client.close();
+        CloseableHttpClient activeClient = client;
+        if (activeClient != null) activeClient.close();
     }
 
     public boolean isEnabled() {
         return pushService != null;
+    }
+
+    public String publicKey() {
+        return publicKey;
     }
 
     public int requestTimeoutMs() {
@@ -109,13 +138,15 @@ public class WebPushService {
     }
 
     public int send(String endpoint, String p256dh, String auth, String payload) throws Exception {
-        if (pushService == null) return 503;
+        PushService activePushService = pushService;
+        CloseableHttpClient activeClient = client;
+        if (activePushService == null || activeClient == null) return 503;
         Notification notification = new Notification(
                 endpoint, p256dh, auth, payload.getBytes(StandardCharsets.UTF_8), 600);
-        HttpPost request = pushService.preparePost(notification, Encoding.AES128GCM);
+        HttpPost request = activePushService.preparePost(notification, Encoding.AES128GCM);
         // DNS resolution and the proxy handshake must both be inside the timed operation.
         Future<Integer> result = senders.submit(() ->
-                client.execute(request, response -> response.getStatusLine().getStatusCode()));
+                activeClient.execute(request, response -> response.getStatusLine().getStatusCode()));
         try {
             return result.get(requestTimeoutMs, TimeUnit.MILLISECONDS);
         } catch (ExecutionException exception) {
