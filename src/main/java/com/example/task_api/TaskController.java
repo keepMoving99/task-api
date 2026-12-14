@@ -1,6 +1,7 @@
 package com.example.task_api;
 
 import com.example.task_api.task.CreateTaskRequest;
+import com.example.task_api.task.TaskSubtask;
 import com.example.task_api.task.UpdateTaskCompletionRequest;
 import jakarta.validation.Valid;
 import java.net.URI;
@@ -13,6 +14,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
 import java.util.Set;
+import java.util.UUID;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -35,6 +37,9 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.server.ResponseStatusException;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
 
 @RestController
 @RequestMapping("/api/tasks")
@@ -43,42 +48,24 @@ public class TaskController {
 
     private static final String TASK_COLUMNS = "id, title, description, completed, priority, "
             + "start_at, started_at, due_at, reminder_at, planned_date, estimated_minutes, focus_rank, "
-            + "recurrence_rule, recurrence_anchor_date, series_id, skipped, "
+            + "recurrence_rule, recurrence_anchor_date, series_id, skipped, project, tags_json, subtasks_json, "
             + "completed_at, created_at, updated_at";
     private static final Set<String> PRIORITIES = Set.of("LOW", "MEDIUM", "HIGH");
     private static final Set<String> RECURRENCE_RULES = Set.of(
             "DAILY", "WEEKDAYS", "WEEKLY", "BIWEEKLY", "MONTHLY", "YEARLY");
-    private static final RowMapper<Task> TASK_MAPPER = (resultSet, rowNumber) -> new Task(
-            resultSet.getLong("id"),
-            resultSet.getString("title"),
-            resultSet.getString("description"),
-            resultSet.getBoolean("completed"),
-            resultSet.getString("priority"),
-            resultSet.getObject("start_at", LocalDateTime.class),
-            resultSet.getObject("started_at", LocalDateTime.class),
-            resultSet.getObject("due_at", LocalDateTime.class),
-            resultSet.getObject("reminder_at", LocalDateTime.class),
-            resultSet.getObject("planned_date", LocalDate.class),
-            resultSet.getInt("estimated_minutes"),
-            resultSet.getObject("focus_rank", Integer.class),
-            resultSet.getString("recurrence_rule"),
-            resultSet.getObject("recurrence_anchor_date", LocalDate.class),
-            (Long) resultSet.getObject("series_id"),
-            resultSet.getBoolean("skipped"),
-            resultSet.getObject("completed_at", LocalDateTime.class),
-            resultSet.getObject("created_at", LocalDateTime.class),
-            resultSet.getObject("updated_at", LocalDateTime.class));
-
     private final JdbcTemplate jdbcTemplate;
     private final NamedParameterJdbcTemplate namedParameterJdbcTemplate;
+    private final ObjectMapper objectMapper;
     private final ZoneId appZone;
     private final boolean webPushConfigured;
 
     public TaskController(JdbcTemplate jdbcTemplate,
+                          ObjectMapper objectMapper,
                           @Value("${app.time-zone:Asia/Shanghai}") String timeZone,
                           @Value("${app.push.vapid-public-key:}") String vapidPublicKey) {
         this.jdbcTemplate = jdbcTemplate;
         this.namedParameterJdbcTemplate = new NamedParameterJdbcTemplate(jdbcTemplate);
+        this.objectMapper = objectMapper;
         this.appZone = ZoneId.of(timeZone);
         this.webPushConfigured = !vapidPublicKey.isBlank();
     }
@@ -89,7 +76,7 @@ public class TaskController {
                 "SELECT " + TASK_COLUMNS + " FROM tasks WHERE user_id = ? "
                         + "ORDER BY completed ASC, planned_date IS NULL ASC, planned_date ASC, "
                         + "due_at IS NULL ASC, due_at ASC, id DESC",
-                TASK_MAPPER,
+                taskMapper(),
                 userId(jwt));
     }
 
@@ -105,7 +92,7 @@ public class TaskController {
                         + "AND t.reminder_at <= ? AND t.reminder_sent_at IS NULL "
                         + pushFilter
                         + "ORDER BY t.reminder_at ASC",
-                TASK_MAPPER,
+                taskMapper(),
                 userId(jwt),
                 now);
     }
@@ -132,13 +119,18 @@ public class TaskController {
                 .addValue("estimatedMinutes", estimatedMinutes(request))
                 .addValue("focusRank", request.focusRank())
                 .addValue("recurrenceRule", request.recurrenceRule())
+                .addValue("project", normalizeProject(request.project()))
+                .addValue("tagsJson", toJson(normalizeTags(request.tags())))
+                .addValue("subtasksJson", toJson(normalizeSubtasks(request.subtasks())))
                 .addValue("recurrenceAnchorDate", anchorDate)
                 .addValue("userId", userId);
         namedParameterJdbcTemplate.update(
                 "INSERT INTO tasks (title, description, priority, completed, start_at, due_at, reminder_at, "
-                        + "planned_date, estimated_minutes, focus_rank, recurrence_rule, recurrence_anchor_date, user_id) "
+                        + "planned_date, estimated_minutes, focus_rank, recurrence_rule, recurrence_anchor_date, "
+                        + "project, tags_json, subtasks_json, user_id) "
                         + "VALUES (:title, :description, :priority, FALSE, :startAt, :dueAt, :reminderAt, "
-                        + ":plannedDate, :estimatedMinutes, :focusRank, :recurrenceRule, :recurrenceAnchorDate, :userId)",
+                        + ":plannedDate, :estimatedMinutes, :focusRank, :recurrenceRule, :recurrenceAnchorDate, "
+                        + ":project, :tagsJson, :subtasksJson, :userId)",
                 parameters,
                 keyHolder,
                 new String[] {"id"});
@@ -176,7 +168,8 @@ public class TaskController {
         jdbcTemplate.update(
                 "UPDATE tasks SET title = ?, description = ?, priority = ?, start_at = ?, due_at = ?, reminder_at = ?, "
                         + "planned_date = ?, estimated_minutes = ?, focus_rank = ?, recurrence_rule = ?, "
-                        + "recurrence_anchor_date = ?, series_id = ?, updated_at = CURRENT_TIMESTAMP "
+                        + "recurrence_anchor_date = ?, series_id = ?, project = ?, tags_json = ?, subtasks_json = ?, "
+                        + "updated_at = CURRENT_TIMESTAMP "
                         + "WHERE id = ? AND user_id = ?",
                 request.title().trim(),
                 request.description() == null ? "" : request.description().trim(),
@@ -190,6 +183,9 @@ public class TaskController {
                 recurrenceRule,
                 anchorDate,
                 seriesId,
+                normalizeProject(request.project()),
+                toJson(normalizeTags(request.tags())),
+                toJson(normalizeSubtasks(request.subtasks())),
                 id,
                 userId);
         if (!Objects.equals(existing.reminderAt(), request.reminderAt())
@@ -279,7 +275,7 @@ public class TaskController {
 
         List<Task> occurrences = jdbcTemplate.query(
                 "SELECT " + TASK_COLUMNS + " FROM tasks WHERE user_id = ? AND series_id = ?",
-                TASK_MAPPER,
+                taskMapper(),
                 userId,
                 task.seriesId());
         boolean alreadyExists = occurrences.stream().anyMatch(item -> {
@@ -300,13 +296,17 @@ public class TaskController {
         } else {
             reminderAt = shiftToDate(task.reminderAt(), currentDate, nextDate);
         }
+        List<TaskSubtask> nextSubtasks = task.subtasks().stream()
+                .map(item -> new TaskSubtask(item.id(), item.title(), false))
+                .toList();
         jdbcTemplate.update(
                 "INSERT INTO tasks (title, description, priority, completed, start_at, due_at, reminder_at, "
-                        + "planned_date, estimated_minutes, recurrence_rule, recurrence_anchor_date, series_id, user_id) "
-                        + "VALUES (?, ?, ?, FALSE, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        + "planned_date, estimated_minutes, recurrence_rule, recurrence_anchor_date, series_id, "
+                        + "project, tags_json, subtasks_json, user_id) "
+                        + "VALUES (?, ?, ?, FALSE, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 task.title(), task.description(), task.priority(), startAt, dueAt, reminderAt,
                 task.plannedDate() == null ? null : nextDate, task.estimatedMinutes(), task.recurrenceRule(),
-                anchorDate, task.seriesId(), userId);
+                anchorDate, task.seriesId(), task.project(), toJson(task.tags()), toJson(nextSubtasks), userId);
     }
 
     private LocalDate nextOccurrenceDate(LocalDate current, String rule, LocalDate anchor) {
@@ -399,6 +399,79 @@ public class TaskController {
         return request.estimatedMinutes() == null ? 30 : request.estimatedMinutes();
     }
 
+    private RowMapper<Task> taskMapper() {
+        return (resultSet, rowNumber) -> new Task(
+                resultSet.getLong("id"),
+                resultSet.getString("title"),
+                resultSet.getString("description"),
+                resultSet.getBoolean("completed"),
+                resultSet.getString("priority"),
+                resultSet.getObject("start_at", LocalDateTime.class),
+                resultSet.getObject("started_at", LocalDateTime.class),
+                resultSet.getObject("due_at", LocalDateTime.class),
+                resultSet.getObject("reminder_at", LocalDateTime.class),
+                resultSet.getObject("planned_date", LocalDate.class),
+                resultSet.getInt("estimated_minutes"),
+                resultSet.getObject("focus_rank", Integer.class),
+                resultSet.getString("recurrence_rule"),
+                resultSet.getObject("recurrence_anchor_date", LocalDate.class),
+                (Long) resultSet.getObject("series_id"),
+                resultSet.getBoolean("skipped"),
+                resultSet.getString("project"),
+                fromJson(resultSet.getString("tags_json"), new TypeReference<>() {}, List.of()),
+                fromJson(resultSet.getString("subtasks_json"), new TypeReference<>() {}, List.of()),
+                resultSet.getObject("completed_at", LocalDateTime.class),
+                resultSet.getObject("created_at", LocalDateTime.class),
+                resultSet.getObject("updated_at", LocalDateTime.class));
+    }
+
+    private List<String> normalizeTags(List<String> tags) {
+        if (tags == null) return List.of();
+        return tags.stream()
+                .filter(Objects::nonNull)
+                .map(String::trim)
+                .filter(tag -> !tag.isBlank())
+                .distinct()
+                .limit(12)
+                .toList();
+    }
+
+    private List<TaskSubtask> normalizeSubtasks(List<TaskSubtask> subtasks) {
+        if (subtasks == null) return List.of();
+        return subtasks.stream()
+                .filter(Objects::nonNull)
+                .filter(item -> item.title() != null && !item.title().isBlank())
+                .limit(40)
+                .map(item -> new TaskSubtask(
+                        item.id() == null || item.id().isBlank() ? UUID.randomUUID().toString() : item.id(),
+                        item.title().trim(),
+                        item.completed()))
+                .toList();
+    }
+
+    private String normalizeProject(String project) {
+        if (project == null || project.isBlank()) return null;
+        String normalized = project.trim();
+        return normalized.length() > 100 ? normalized.substring(0, 100) : normalized;
+    }
+
+    private String toJson(Object value) {
+        try {
+            return objectMapper.writeValueAsString(value);
+        } catch (JacksonException exception) {
+            throw new IllegalStateException("任务附加信息无法保存", exception);
+        }
+    }
+
+    private <T> T fromJson(String value, TypeReference<T> type, T fallback) {
+        if (value == null || value.isBlank()) return fallback;
+        try {
+            return objectMapper.readValue(value, type);
+        } catch (JacksonException exception) {
+            return fallback;
+        }
+    }
+
     private String normalizePriority(String priority) {
         String normalized = priority == null || priority.isBlank()
                 ? "MEDIUM"
@@ -416,7 +489,7 @@ public class TaskController {
     private Task findTask(long taskId, long userId) {
         List<Task> tasks = jdbcTemplate.query(
                 "SELECT " + TASK_COLUMNS + " FROM tasks WHERE id = ? AND user_id = ?",
-                TASK_MAPPER,
+                taskMapper(),
                 taskId,
                 userId);
         return tasks.isEmpty() ? null : tasks.get(0);
@@ -425,7 +498,7 @@ public class TaskController {
     private Task findTaskForUpdate(long taskId, long userId) {
         List<Task> tasks = jdbcTemplate.query(
                 "SELECT " + TASK_COLUMNS + " FROM tasks WHERE id = ? AND user_id = ? FOR UPDATE",
-                TASK_MAPPER,
+                taskMapper(),
                 taskId,
                 userId);
         return tasks.isEmpty() ? null : tasks.get(0);

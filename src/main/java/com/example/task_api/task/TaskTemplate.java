@@ -1,5 +1,7 @@
 package com.example.task_api.task;
 
+import java.util.List;
+
 public record TaskTemplate(
         Long id,
         String name,
@@ -7,6 +9,9 @@ public record TaskTemplate(
         String description,
         String priority,
         int estimatedMinutes,
-        String recurrenceRule
+        String recurrenceRule,
+        String project,
+        List<String> tags,
+        List<TaskSubtask> subtasks
 ) {
 }

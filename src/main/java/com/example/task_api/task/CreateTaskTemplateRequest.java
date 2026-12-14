@@ -5,6 +5,8 @@ import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
+import jakarta.validation.Valid;
+import java.util.List;
 
 public record CreateTaskTemplateRequest(
         @NotBlank(message = "模板名称不能为空")
@@ -21,6 +23,12 @@ public record CreateTaskTemplateRequest(
         @Max(value = 1440, message = "预计时长不能超过24小时")
         Integer estimatedMinutes,
         @Pattern(regexp = "DAILY|WEEKDAYS|WEEKLY|BIWEEKLY|MONTHLY|YEARLY", message = "重复规则不正确")
-        String recurrenceRule
+        String recurrenceRule,
+        @Size(max = 100, message = "项目名称不能超过100个字符")
+        String project,
+        @Size(max = 12, message = "标签最多添加12个")
+        List<@Size(max = 30, message = "标签不能超过30个字符") String> tags,
+        @Size(max = 40, message = "子任务最多添加40项")
+        List<@Valid TaskSubtask> subtasks
 ) {
 }

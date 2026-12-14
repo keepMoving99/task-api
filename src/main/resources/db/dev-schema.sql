@@ -27,6 +27,9 @@ CREATE TABLE IF NOT EXISTS tasks (
     recurrence_anchor_date DATE,
     series_id BIGINT,
     skipped BOOLEAN NOT NULL DEFAULT FALSE,
+    project VARCHAR(100),
+    tags_json TEXT,
+    subtasks_json TEXT,
     user_id BIGINT,
     CONSTRAINT fk_tasks_user FOREIGN KEY (user_id) REFERENCES app_users (id) ON DELETE CASCADE
 );
@@ -51,6 +54,9 @@ ALTER TABLE tasks ADD COLUMN IF NOT EXISTS recurrence_rule VARCHAR(16);
 ALTER TABLE tasks ADD COLUMN IF NOT EXISTS recurrence_anchor_date DATE;
 ALTER TABLE tasks ADD COLUMN IF NOT EXISTS series_id BIGINT;
 ALTER TABLE tasks ADD COLUMN IF NOT EXISTS skipped BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS project VARCHAR(100);
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS tags_json TEXT;
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS subtasks_json TEXT;
 CREATE UNIQUE INDEX IF NOT EXISTS uk_tasks_user_plan_focus ON tasks (user_id, planned_date, focus_rank);
 CREATE INDEX IF NOT EXISTS idx_tasks_series ON tasks (user_id, series_id, planned_date);
 
@@ -63,6 +69,9 @@ CREATE TABLE IF NOT EXISTS task_templates (
     priority VARCHAR(10) NOT NULL DEFAULT 'MEDIUM',
     estimated_minutes INT NOT NULL DEFAULT 30,
     recurrence_rule VARCHAR(16),
+    project VARCHAR(100),
+    tags_json TEXT,
+    subtasks_json TEXT,
     created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
     CONSTRAINT fk_task_templates_user FOREIGN KEY (user_id) REFERENCES app_users (id) ON DELETE CASCADE
 );
