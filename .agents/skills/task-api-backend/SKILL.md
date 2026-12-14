@@ -30,7 +30,13 @@ Treat IDE code-analysis warnings separately from compilation errors, Git commit 
 
 ## Reminder push configuration
 
-A backend scheduler can send a Web Push notification only while the backend process is running and VAPID keys and a valid stored browser subscription are available. Check the full path: configured key pair, secure origin/service worker, notification permission, subscription persistence, scheduled task, and browser/OS background delivery. A frontend timer alone cannot deliver after its page closes. Do not claim that closing a browser is supported until the target browser's background behavior has been confirmed.
+A backend scheduler can send a Web Push notification only while the backend process is running and VAPID keys and a valid stored browser subscription are available. Check the full path: configured key pair, secure origin/service worker, notification permission, subscription persistence, scheduled task, and browser/OS background delivery. A frontend timer alone cannot deliver after its page closes. Do not claim that closing a browser is supported until the target browser's background behavior has been confirmed. Use the authenticated `POST /api/push/test` endpoint to check whether the push service accepts a test message for the active browser subscription; a successful response confirms provider acceptance, not that the browser or operating system displayed it.
+
+With `web-push` 5.1.2, `PushService.send` blocks on a future without an overall timeout. Bound connection, socket, and total wait time for both test sends and scheduled sends; surface timeout failures instead of leaving HTTP requests pending or allowing a push provider outage to occupy a scheduler thread indefinitely.
+
+The Apache async client's synchronous execute can also spend time on DNS resolution before returning its future. Keep request creation and DNS inside an externally bounded operation, cancel the request on timeout, and reuse a managed HTTP client rather than constructing and closing one for every notification. For a local Windows proxy, configure `app.push.proxy-url` through the ignored user-level `%USERPROFILE%\.task-api\push.properties` file. Do not enable that proxy globally for database or application API traffic.
+
+Do not treat a stored push subscription as proof of delivery. Keep visible-page reminder polling available as a delayed fallback for due reminders, and only mark a reminder sent after a push provider accepts it. Test notifications should identify the active browser subscription and distinguish provider acceptance from a Service Worker receipt.
 
 Local VAPID keys are kept outside the repository in `~/.task-api/vapid.properties`; never print, copy into tracked files, or commit the private key. Preserve an existing key pair unless the user explicitly intends to rotate it, since subscribed clients must resubscribe after rotation.
 

@@ -83,18 +83,18 @@ public class TaskController {
     @GetMapping("/reminders/due")
     public List<Task> dueReminders(@AuthenticationPrincipal Jwt jwt) {
         LocalDateTime now = LocalDateTime.now(appZone);
-        String pushFilter = webPushConfigured
-                ? "AND NOT EXISTS (SELECT 1 FROM push_subscriptions p WHERE p.user_id = t.user_id) "
-                : "";
+        // Let the scheduler try first. A stored subscription alone does not mean delivery succeeded.
+        LocalDateTime fallbackBefore = webPushConfigured ? now.minusSeconds(45) : now;
         return jdbcTemplate.query(
                 "SELECT " + TASK_COLUMNS + " FROM tasks t WHERE t.user_id = ? AND t.completed = FALSE "
                         + "AND t.skipped = FALSE AND t.reminder_at IS NOT NULL "
                         + "AND t.reminder_at <= ? AND t.reminder_sent_at IS NULL "
-                        + pushFilter
+                        + "AND (t.reminder_at <= ? OR NOT EXISTS "
+                        + "(SELECT 1 FROM push_subscriptions p WHERE p.user_id = t.user_id)) "
                         + "ORDER BY t.reminder_at ASC",
                 taskMapper(),
                 userId(jwt),
-                now);
+                now, fallbackBefore);
     }
 
     @PostMapping
